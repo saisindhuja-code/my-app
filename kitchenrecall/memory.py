@@ -15,6 +15,7 @@ can develop offline. The demo should always run with Hindsight.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -241,17 +242,26 @@ class HindsightMemory:
     mode = "hindsight"
 
     def __init__(self, base_url: str, api_key: str | None, bank_id: str, mirror: LocalMemory, client=None):
-        if client is None:
-            from hindsight_client import Hindsight
-
-            client = Hindsight(base_url=base_url, api_key=api_key, user_agent="kitchenrecall/0.1")
-        self.client = client
+        self._base_url = base_url
+        self._api_key = api_key
+        self._client = client
         self.bank_id = bank_id
         self.mirror = mirror
         self._ok = True
         self._detail = f"Hindsight memory bank '{bank_id}'"
-        self._list_cache: dict[str, list[MemoryEvent]] = {}
+        self._list_cache: dict[str, list[MemoryEvent] | asyncio.Future] = {}
         self._metadata_supported: bool | None = None
+        self._live = True          # False while connecting in the background: lists come from the mirror
+        self.connecting: asyncio.Task | None = None
+
+    @property
+    def client(self):
+        # The Hindsight library takes seconds to import, so it is loaded on first use (see connect).
+        if self._client is None:
+            from hindsight_client import Hindsight
+
+            self._client = Hindsight(base_url=self._base_url, api_key=self._api_key, user_agent="kitchenrecall/0.1")
+        return self._client
 
     def status(self) -> dict:
         return {"mode": "hindsight", "ok": self._ok, "detail": self._detail}
@@ -272,16 +282,39 @@ class HindsightMemory:
         except Exception as err:  # noqa: BLE001 - surface any client error in the UI
             self._fail("setup", err)
 
-    async def has_memories(self) -> bool:
-        """True when the bank already holds this restaurant's memories, or could not be checked:
-        a bank we can't see is never wiped."""
+    async def _bank_size(self) -> tuple[int | None, Exception | None]:
+        """How many of this restaurant's memories the bank holds (None when it can't be checked)."""
         try:
             page = await self.client.alist_memories(bank_id=self.bank_id, limit=1, offset=0,
                                                     tags=[TAG_ALL], tags_match="any_strict")
-            return page.total > 0
+            return page.total, None
         except Exception as err:  # noqa: BLE001
-            self._fail("list", err)
-            return True
+            return None, err
+
+    def connect_in_background(self, demo_events: list[MemoryEvent]) -> asyncio.Task:
+        """Start without waiting for Hindsight: until connect() finishes, lists come from the local
+        mirror (which holds the same demo memories), so a fresh server copy answers at once."""
+        self._live = False
+        self.connecting = asyncio.get_running_loop().create_task(self.connect(demo_events))
+        return self.connecting
+
+    async def connect(self, demo_events: list[MemoryEvent]) -> None:
+        """Load the library, make sure the bank exists and holds the demo's memories (only an empty
+        bank is filled; a bank we can't see is never wiped), then read it once."""
+        try:
+            await asyncio.to_thread(lambda: self.client)   # slow import, off the event loop
+            size, err = await self._bank_size()
+            if size is None:               # no bank yet, or Hindsight unreachable
+                await self.setup()         # creates the bank, or marks Hindsight as down
+                size, err = await self._bank_size() if self._ok else (None, err)
+            if size == 0:
+                await self._send(demo_events)
+            elif size is None:
+                self._fail("connect", err)
+        finally:
+            self._live = True
+            self._list_cache.clear()
+        await self.list_events(None)       # read the bank now, so no page has to wait for it
 
     async def reset(self) -> None:
         self._list_cache.clear()
@@ -295,6 +328,10 @@ class HindsightMemory:
     async def retain(self, events: list[MemoryEvent], batch_size: int = 20) -> None:
         self._list_cache.clear()
         await self.mirror.retain(events)
+        await self._send(events, batch_size)
+
+    async def _send(self, events: list[MemoryEvent], batch_size: int = 20) -> None:
+        """Send events to Hindsight only (the mirror is written by retain)."""
         for i in range(0, len(events), batch_size):
             chunk = events[i:i + batch_size]
             items = [
@@ -322,32 +359,41 @@ class HindsightMemory:
 
     async def list_events(self, as_of: date | None = None, kinds: set[str] | None = None) -> list[MemoryEvent]:
         key = as_of.isoformat() if as_of else "live"
-        if key not in self._list_cache:
-            self._list_cache[key] = await self._list_from_hindsight(as_of)
-        events = self._list_cache[key]
+        found = self._list_cache.get(key)
+        if found is None:
+            # Requests arriving together share one read of the bank.
+            found = self._list_cache[key] = asyncio.ensure_future(self._list_from_hindsight(as_of))
+        if isinstance(found, asyncio.Future):
+            events = await found
+            if self._list_cache.get(key) is found:
+                self._list_cache[key] = events
+        else:
+            events = found
         return [e for e in events if not kinds or e.kind in kinds]
 
     async def _list_from_hindsight(self, as_of: date | None) -> list[MemoryEvent]:
         if as_of is not None and as_of < catalog.HISTORY_START:
             return []
-        if self._metadata_supported is False or not self._ok:
+        if self._metadata_supported is False or not self._ok or not self._live:
             return await self.mirror.list_events(as_of)
         try:
             found: dict[str, MemoryEvent] = {}
             units = 0
-            offset = 0
-            while True:
-                page = await self.client.alist_memories(
-                    bank_id=self.bank_id, limit=100, offset=offset, **self._tag_filter(as_of)
-                )
+            tags = self._tag_filter(as_of)
+            first = await self.client.alist_memories(bank_id=self.bank_id, limit=100, offset=0, **tags)
+            pages = [first]
+            step = len(first.items)
+            if step and first.total > step:
+                # Fetch the remaining pages at the same time rather than one after another.
+                pages += await asyncio.gather(*(
+                    self.client.alist_memories(bank_id=self.bank_id, limit=step, offset=off, **tags)
+                    for off in range(step, first.total, step)))
+            for page in pages:
                 for item in page.items:
                     units += 1
                     ev = MemoryEvent.from_metadata(item.metadata)
                     if ev and _visible(ev, as_of):
                         found[ev.event_id] = ev
-                offset += len(page.items)
-                if not page.items or offset >= page.total:
-                    break
         except Exception as err:  # noqa: BLE001
             self._fail("list", err)
             return await self.mirror.list_events(as_of)

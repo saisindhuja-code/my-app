@@ -331,6 +331,13 @@ def test_login_works_on_any_server_copy(tmp_path):
     assert a.auth.session_user(a.auth.start_session("suresh")) is None
 
 
+async def _start(svc):
+    await svc.startup()
+    out = await svc.load_demo_if_empty()
+    await svc.memory_ready()
+    return out
+
+
 def test_fresh_copy_keeps_hindsight_memory(history, tmp_path):
     from conftest import make_settings
     from kitchenrecall.service import KitchenService
@@ -342,20 +349,49 @@ def test_fresh_copy_keeps_hindsight_memory(history, tmp_path):
 
     mem = HindsightMemory("http://x", "k", "bank", LocalMemory(tmp_path / "new" / "m.json"), client=fake)
     svc = KitchenService(make_settings(tmp_path / "new"), memory=mem)
-    run(svc.startup())
-    out = run(svc.load_demo_if_empty())
+    out = run(_start(svc))
     assert out and svc.db.last_sales_day()                         # the empty database was filled
     assert len(fake.units) == units                                # Hindsight was not wiped...
-    assert not [c for c in fake.calls if c[0] == "retain"]         # ...or sent everything again
+    assert not [c for c in fake.calls if c[0] in ("retain", "create")]   # ...nor sent everything again
     assert len(run(mem.list_events(None))) == len(history.events)
-    assert run(svc.load_demo_if_empty()) is None                   # already filled: nothing to do
+    assert run(svc.load_demo_if_empty()) is None                   # already filled: nothing to load
 
     empty = FakeHindsight()
     svc2 = KitchenService(make_settings(tmp_path / "empty"),
                           memory=HindsightMemory("http://x", "k", "bank", LocalMemory(tmp_path / "e.json"), client=empty))
-    run(svc2.startup())
-    run(svc2.load_demo_if_empty())
+    run(_start(svc2))
     assert [c for c in empty.calls if c[0] == "retain"]            # an empty bank gets the demo memories
+
+
+def test_slow_hindsight_does_not_hold_up_a_fresh_copy(history, tmp_path):
+    import asyncio
+    import time
+
+    from conftest import make_settings
+    from kitchenrecall.service import KitchenService
+
+    class Slow(FakeHindsight):
+        async def alist_memories(self, **kw):
+            await asyncio.sleep(1.5)
+            return await super().alist_memories(**kw)
+
+    fake = Slow()
+    run(HindsightMemory("http://x", "k", "bank", LocalMemory(tmp_path / "old.json"), client=fake).retain(history.events))
+    svc = KitchenService(make_settings(tmp_path / "new"),
+                         memory=HindsightMemory("http://x", "k", "bank", LocalMemory(tmp_path / "new" / "m.json"), client=fake))
+
+    async def scenario():
+        await svc.startup()
+        t = time.perf_counter()
+        await svc.load_demo_if_empty()
+        early = await svc.memory.list_events(None)                 # served from the local copy
+        waited = time.perf_counter() - t
+        await svc.memory_ready()
+        return waited, early, await svc.memory.list_events(None)
+
+    waited, early, live = run(scenario())
+    assert waited < 1.0 and len(early) == len(history.events)
+    assert len(live) == len(history.events)
 
 
 def test_vercel_settings(monkeypatch):

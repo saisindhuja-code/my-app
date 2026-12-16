@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timedelta
 
 from . import analytics, catalog, ops, suggest
@@ -27,8 +28,9 @@ class KitchenService:
         self.auth = Auth(self.db, secret_for(settings))
 
     async def startup(self) -> None:
-        await self.memory.setup()
         self.auth.ensure_demo_users(catalog.DEMO_ACCOUNTS)
+        if not isinstance(self.memory, HindsightMemory):
+            await self.memory.setup()      # Hindsight connects in the background: load_demo_if_empty
 
     def now(self) -> tuple[int, int]:
         """Time of day in the demo restaurant: pinned (KITCHENRECALL_CLOCK=19:00) or the real clock."""
@@ -232,10 +234,23 @@ class KitchenService:
         """Fill an empty database with the demo restaurant (first run, a database from before v2,
         or a fresh server copy: on Vercel every copy starts with an empty disk). Memories already in
         Hindsight are kept, so a new copy never wipes what the kitchen taught it."""
-        if self.db.last_sales_day() and self.db.stock_count(catalog.DEMO_TODAY):
-            return None
-        keep = isinstance(self.memory, HindsightMemory) and await self.memory.has_memories()
-        return await self.seed(reset=True, keep_memory=keep)
+        empty = not (self.db.last_sales_day() and self.db.stock_count(catalog.DEMO_TODAY))
+        if not isinstance(self.memory, HindsightMemory):
+            return await self.seed(reset=True) if empty else None
+        # Never make the first visitor wait for Hindsight: fill the local database and the local
+        # copy of memory now (a few hundred ms), and connect to Hindsight in the background. It fills
+        # the bank only if the bank is empty.
+        out = await self.seed(reset=True, keep_memory=True) if empty else None
+        self.memory.connect_in_background(generate().events)
+        if self.llm.enabled:
+            self._warm_llm = asyncio.get_running_loop().run_in_executor(None, lambda: self.llm.client)
+        return out
+
+    async def memory_ready(self) -> None:
+        """Wait until the background connection to Hindsight has finished (tests, scripts)."""
+        task = getattr(self.memory, "connecting", None)
+        if task is not None:
+            await task
 
     async def seed(self, reset: bool = True, log=print, keep_memory: bool = False) -> dict:
         """Load the demo. keep_memory: Hindsight already has the demo's memories, so only the

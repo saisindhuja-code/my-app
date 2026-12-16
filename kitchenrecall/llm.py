@@ -22,20 +22,27 @@ class LLM:
     def __init__(self, settings):
         self.enabled = bool(settings.groq_api_key)
         self.model = settings.groq_model
-        self.client = None
-        if self.enabled:
-            from openai import AsyncOpenAI
-
-            # One retry only: on Groq's free tier a rate limit (429) can mean a 20 s wait,
-            # and in a live demo a quick built-in answer beats a long pause.
-            self.client = AsyncOpenAI(api_key=settings.groq_api_key, base_url=settings.groq_base_url,
-                                      timeout=40, max_retries=1)
+        self._key = settings.groq_api_key
+        self._base_url = settings.groq_base_url
+        self._client = None
         # Thinking models: keep their thinking short (gpt-oss) or out of the reply text (Qwen).
         self._extra: dict | None = None
         if self.model.startswith("openai/gpt-oss"):
             self._extra = {"reasoning_effort": "low"}
         elif self.model.startswith("qwen/"):
             self._extra = {"reasoning_format": "hidden"}
+
+    @property
+    def client(self):
+        # The openai library takes about a second to import: load it on first use (or in the
+        # background at start-up), not while a fresh server copy is starting.
+        if self._client is None and self.enabled:
+            from openai import AsyncOpenAI
+
+            # One retry only: on Groq's free tier a rate limit (429) can mean a 20 s wait,
+            # and in a live demo a quick built-in answer beats a long pause.
+            self._client = AsyncOpenAI(api_key=self._key, base_url=self._base_url, timeout=40, max_retries=1)
+        return self._client
 
     def status(self) -> dict:
         if self.enabled:

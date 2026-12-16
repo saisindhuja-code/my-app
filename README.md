@@ -99,9 +99,15 @@ In the Vercel project's **Settings → Environment Variables**, add:
 | `KITCHENRECALL_SECRET` | Any long random text. Signs login cookies so every server copy accepts them. Without it, a key derived from the two API keys is used. |
 | `KITCHENRECALL_DEMO_LOGINS=0` | Optional: hides the one-click demo logins (and their passwords) on a public link. |
 
+Also in **Settings → Functions → Function Regions**, pick the region nearest your users (for India:
+**Mumbai, `bom1`**). Vercel's default is Washington, D.C. (`iad1`), which adds a round trip to the US on
+every click.
+
 How it behaves on Vercel:
-- Each server copy starts with an empty disk (`/tmp`), so it reloads the demo restaurant in a few seconds.
-  Memories already in Hindsight are kept: a new copy never wipes what the kitchen taught it.
+- Each server copy starts with an empty disk (`/tmp`). It loads the demo restaurant in about a second and
+  answers straight away from its local copy of memory, while it connects to Hindsight in the background
+  (a fresh copy used to take ~18 s). Memories already in Hindsight are kept: a new copy never wipes what
+  the kitchen taught it; only an empty bank gets the demo memories.
 - Logins work on every copy. Orders, bookings, deliveries received and Team-page changes are kept only
   by the copy that made them, until it shuts down; what the kitchen *learns* from them goes to Hindsight
   and stays. Fine for a demo; a shared database would be needed for real use.

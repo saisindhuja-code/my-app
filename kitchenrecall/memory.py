@@ -272,6 +272,17 @@ class HindsightMemory:
         except Exception as err:  # noqa: BLE001 - surface any client error in the UI
             self._fail("setup", err)
 
+    async def has_memories(self) -> bool:
+        """True when the bank already holds this restaurant's memories, or could not be checked:
+        a bank we can't see is never wiped."""
+        try:
+            page = await self.client.alist_memories(bank_id=self.bank_id, limit=1, offset=0,
+                                                    tags=[TAG_ALL], tags_match="any_strict")
+            return page.total > 0
+        except Exception as err:  # noqa: BLE001
+            self._fail("list", err)
+            return True
+
     async def reset(self) -> None:
         self._list_cache.clear()
         await self.mirror.reset()

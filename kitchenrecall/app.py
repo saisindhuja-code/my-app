@@ -35,9 +35,7 @@ async def lifespan(_: FastAPI):
     global svc, agent
     svc = KitchenService(load_settings())
     await svc.startup()
-    # First run, or a database from before v2 (no stock count for the demo day): load the demo data.
-    if not svc.db.last_sales_day() or not svc.db.stock_count(catalog.DEMO_TODAY):
-        await svc.seed(reset=True)
+    await svc.load_demo_if_empty()
     agent = Agent(svc)
     yield
 

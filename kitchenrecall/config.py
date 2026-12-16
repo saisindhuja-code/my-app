@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,12 +26,17 @@ class Settings:
     clock: str = "19:00"          # the demo day's time of day; "live" uses the real clock
     demo_logins: bool = True       # show one-click demo accounts on the login page
     secure_cookies: bool = False   # set True when served over https
+    session_secret: str | None = None  # signs login cookies; every server copy must share it
 
 
 def load_settings() -> Settings:
     base_url = os.getenv("HINDSIGHT_BASE_URL", "https://api.hindsight.vectorize.io")
+    # On Vercel the app's own folder is read-only and https is always on.
+    on_vercel = bool(os.getenv("VERCEL"))
+    default_data = Path(tempfile.gettempdir()) / "kitchenrecall" if on_vercel else ROOT / "data"
+    secure = os.getenv("KITCHENRECALL_SECURE_COOKIES", "")
     return Settings(
-        data_dir=Path(os.getenv("KITCHENRECALL_DATA_DIR", ROOT / "data")),
+        data_dir=Path(os.getenv("KITCHENRECALL_DATA_DIR") or default_data),
         hindsight_api_key=os.getenv("HINDSIGHT_API_KEY") or None,
         hindsight_base_url=base_url,
         hindsight_bank_id=os.getenv("HINDSIGHT_BANK_ID", "kitchenrecall-ravis-biryani-house"),
@@ -41,5 +47,6 @@ def load_settings() -> Settings:
         groq_base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
         clock=os.getenv("KITCHENRECALL_CLOCK", "19:00"),
         demo_logins=os.getenv("KITCHENRECALL_DEMO_LOGINS", "1").lower() not in {"0", "false", "no"},
-        secure_cookies=os.getenv("KITCHENRECALL_SECURE_COOKIES", "").lower() in {"1", "true", "yes"},
+        secure_cookies=secure.lower() in {"1", "true", "yes"} if secure else on_vercel,
+        session_secret=os.getenv("KITCHENRECALL_SECRET") or None,
     )

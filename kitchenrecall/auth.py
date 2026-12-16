@@ -7,16 +7,20 @@ Three kinds of people use KitchenRecall:
 - worker: purchase & stores (gets the vegetables, chicken, dairy). Sees what to buy and
           receive, supplier rates and low stock. No sales or profit.
 
-Passwords are stored as scrypt hashes; session tokens are random and stored hashed.
+Passwords are stored as scrypt hashes. A login is a signed cookie (username, expiry and a
+fingerprint of the password hash, signed with HMAC-SHA256), so any copy of the server can check
+it without a shared database: on Vercel each request may reach a different copy. Changing a
+password or switching a user off ends their logins; logging out lists that cookie as signed out.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import secrets
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from .db import KitchenDB
 
@@ -53,9 +57,33 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def secret_for(settings) -> bytes:
+    """The key that signs login cookies. Every copy of the server must use the same one."""
+    if settings.session_secret:
+        return settings.session_secret.encode("utf-8")
+    keys = "|".join(k or "" for k in (settings.hindsight_api_key, settings.groq_api_key))
+    if keys.strip("|"):
+        # No KITCHENRECALL_SECRET: derive one from the API keys, which every copy already has.
+        return hmac.new(keys.encode("utf-8"), b"kitchenrecall-login-v1", hashlib.sha256).digest()
+    path = settings.data_dir / "login_secret"     # offline mode: a random key kept with the data
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(secrets.token_bytes(32))
+    return path.read_bytes()
+
+
 class Auth:
-    def __init__(self, db: KitchenDB):
+    def __init__(self, db: KitchenDB, secret: bytes):
         self.db = db
+        self._secret = secret
         self._fails: dict[str, list[float]] = {}
 
     # -- users -----------------------------------------------------------------
@@ -89,15 +117,13 @@ class Auth:
         if len(password) < 8:
             raise ValueError("Password must be at least 8 characters")
         salt = secrets.token_bytes(16)
+        # The new hash changes the fingerprint inside login cookies, so old logins stop working.
         self.db.conn.execute("UPDATE users SET salt = ?, pw_hash = ? WHERE username = ?",
                              (salt, _hash(password, salt), username))
-        self.db.conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
         self.db.conn.commit()
 
     def set_active(self, username: str, active: bool) -> None:
         self.db.conn.execute("UPDATE users SET active = ? WHERE username = ?", (1 if active else 0, username))
-        if not active:
-            self.db.conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
         self.db.conn.commit()
 
     def count(self) -> int:
@@ -125,29 +151,53 @@ class Auth:
         self._fails.pop(username, None)
         return {"username": r["username"], "name": r["name"], "role": r["role"]}
 
-    def start_session(self, username: str) -> str:
-        token = secrets.token_urlsafe(32)
-        expires = datetime.now() + timedelta(hours=SESSION_HOURS)
-        self.db.conn.execute("DELETE FROM sessions WHERE expires < ?", (datetime.now().isoformat(),))
-        self.db.conn.execute("INSERT INTO sessions (token_hash, username, expires) VALUES (?, ?, ?)",
-                             (_token_hash(token), username, expires.isoformat()))
-        self.db.conn.commit()
-        return token
+    @staticmethod
+    def _fingerprint(row) -> str:
+        return hashlib.sha256(bytes(row["salt"]) + bytes(row["pw_hash"])).hexdigest()[:16]
 
-    def session_user(self, token: str | None) -> dict | None:
+    def _sign(self, payload: bytes) -> bytes:
+        return hmac.new(self._secret, payload, hashlib.sha256).digest()
+
+    def start_session(self, username: str) -> str:
+        r = self.db.conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        expires = int(time.time()) + SESSION_HOURS * 3600
+        payload = f"{username}|{expires}|{self._fingerprint(r)}".encode("utf-8")
+        return f"{_b64(payload)}.{_b64(self._sign(payload))}"
+
+    def _read(self, token: str | None) -> tuple[dict, int] | None:
+        """The user and expiry inside a valid, unexpired, not signed-out login cookie."""
         if not token:
             return None
-        r = self.db.conn.execute(
-            "SELECT u.username, u.name, u.role, u.active, s.expires FROM sessions s "
-            "JOIN users u ON u.username = s.username WHERE s.token_hash = ?", (_token_hash(token),)).fetchone()
-        if not r or not r["active"] or r["expires"] < datetime.now().isoformat():
+        try:
+            p64, s64 = token.split(".")
+            payload = _unb64(p64)
+            username, expires, fp = payload.decode("utf-8").split("|")
+            expires_at = int(expires)
+            sig = _unb64(s64)
+        except (ValueError, UnicodeDecodeError):   # also covers bad base64 (binascii.Error)
             return None
-        return {"username": r["username"], "name": r["name"], "role": r["role"]}
+        if not hmac.compare_digest(sig, self._sign(payload)) or expires_at < time.time():
+            return None
+        if self.db.conn.execute("SELECT 1 FROM signed_out WHERE token_hash = ?", (_token_hash(token),)).fetchone():
+            return None
+        r = self.db.conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        if not r or not r["active"] or not hmac.compare_digest(fp, self._fingerprint(r)):
+            return None
+        return {"username": r["username"], "name": r["name"], "role": r["role"]}, expires_at
+
+    def session_user(self, token: str | None) -> dict | None:
+        found = self._read(token)
+        return found[0] if found else None
 
     def end_session(self, token: str | None) -> None:
-        if token:
-            self.db.conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
-            self.db.conn.commit()
+        found = self._read(token)
+        if not found:
+            return
+        now = int(time.time())
+        self.db.conn.execute("DELETE FROM signed_out WHERE expires < ?", (now,))
+        self.db.conn.execute("INSERT OR IGNORE INTO signed_out (token_hash, expires) VALUES (?, ?)",
+                             (_token_hash(token), found[1]))
+        self.db.conn.commit()
 
     def ensure_demo_users(self, accounts: list[dict]) -> None:
         """First start only: create the demo logins listed in catalog.DEMO_ACCOUNTS."""

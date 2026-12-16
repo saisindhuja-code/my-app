@@ -5,14 +5,14 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 from . import analytics, catalog, ops, suggest
-from .auth import Auth
+from .auth import Auth, secret_for
 from .brief import template_en, weekly_facts, write_brief
 from .config import Settings
 from .db import KitchenDB
 from .generator import generate
 from .insights import Index, evidence, lessons, supplier_report
 from .llm import LLM
-from .memory import LocalMemory, MemoryEvent, build_memory
+from .memory import HindsightMemory, LocalMemory, MemoryEvent, build_memory
 from .notes import extract_note
 from .planner import next_weekday, plan_order
 
@@ -24,7 +24,7 @@ class KitchenService:
         self.memory = memory or build_memory(settings)
         self.llm = llm or LLM(settings)
         self._brief_cache: dict[tuple[str, str], dict] = {}
-        self.auth = Auth(self.db)
+        self.auth = Auth(self.db, secret_for(settings))
 
     async def startup(self) -> None:
         await self.memory.setup()
@@ -228,18 +228,36 @@ class KitchenService:
 
     # -- demo data ---------------------------------------------------------
 
-    async def seed(self, reset: bool = True, log=print) -> dict:
+    async def load_demo_if_empty(self) -> dict | None:
+        """Fill an empty database with the demo restaurant (first run, a database from before v2,
+        or a fresh server copy: on Vercel every copy starts with an empty disk). Memories already in
+        Hindsight are kept, so a new copy never wipes what the kitchen taught it."""
+        if self.db.last_sales_day() and self.db.stock_count(catalog.DEMO_TODAY):
+            return None
+        keep = isinstance(self.memory, HindsightMemory) and await self.memory.has_memories()
+        return await self.seed(reset=True, keep_memory=keep)
+
+    async def seed(self, reset: bool = True, log=print, keep_memory: bool = False) -> dict:
+        """Load the demo. keep_memory: Hindsight already has the demo's memories, so only the
+        local database and the local copy of memory are refilled."""
         h = generate()
         if reset:
             self.db.reset()
-            await self.memory.reset()
+            if keep_memory:
+                await self.memory.mirror.reset()
+            else:
+                await self.memory.reset()
         self.db.add_sales(h.sales)
         self.db.add_hourly(h.hourly)
         self.db.add_deliveries(h.deliveries)
         self.settings.data_dir.mkdir(parents=True, exist_ok=True)
         self.db.export_pos_csv(self.settings.data_dir / "pos_sales_export.csv")
         log(f"Sales: {len(h.sales)} rows, bills: {len(h.deliveries)} rows. Saving {len(h.events)} kitchen messages to memory...")
-        await self.memory.retain(h.events)
+        if keep_memory:
+            await self.memory.mirror.retain(h.events)
+            self.memory._list_cache.clear()
+        else:
+            await self.memory.retain(h.events)
         today = ops.seed_today(self.db, h.events, catalog.DEMO_TODAY, self.now())
         log(f"Today ({catalog.fmt_day(catalog.DEMO_TODAY)}, clock {self.now_label()}): {today['orders']} orders so far, "
             f"{today['purchase_orders']} items ordered from suppliers.")

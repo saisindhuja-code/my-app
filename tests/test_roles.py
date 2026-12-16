@@ -47,14 +47,18 @@ def test_too_many_wrong_passwords_locks(client):
     assert r.status_code == 429
 
 
-def test_passwords_are_hashed(client):
+def test_passwords_are_hashed_and_cookies_signed(client):
     rows = webapp.svc.db.conn.execute("SELECT pw_hash FROM users").fetchall()
     assert rows and all(PW["ravi"].encode() not in bytes(r["pw_hash"]) for r in rows)
-    tokens = webapp.svc.db.conn.execute("SELECT token_hash FROM sessions").fetchall()
     login(client, "ravi")
     cookie = client.cookies.get("kr_session")
-    assert cookie and all(cookie != r["token_hash"] for r in webapp.svc.db.conn.execute("SELECT token_hash FROM sessions"))
-    assert len(tokens) == 0
+    assert cookie and PW["ravi"] not in cookie
+    # A changed cookie (here: someone trying to become the owner from a chef login) is refused.
+    payload, sig = cookie.split(".")
+    assert client.get("/api/me", cookies={"kr_session": payload + "." + sig[::-1]}).status_code == 401
+    # Logging out ends that cookie even if someone kept a copy of it.
+    client.post("/api/logout")
+    assert client.get("/api/me", cookies={"kr_session": cookie}).status_code == 401
 
 
 # -- who sees what ------------------------------------------------------------------------

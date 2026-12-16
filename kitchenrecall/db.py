@@ -96,10 +96,10 @@ CREATE TABLE IF NOT EXISTS users (
     active INTEGER NOT NULL DEFAULT 1,
     created TEXT
 );
-CREATE TABLE IF NOT EXISTS sessions (
+-- Logins are signed cookies (see auth.py); this only lists the ones signed out early.
+CREATE TABLE IF NOT EXISTS signed_out (
     token_hash TEXT PRIMARY KEY,
-    username TEXT NOT NULL,
-    expires TEXT NOT NULL
+    expires INTEGER NOT NULL
 );
 """
 

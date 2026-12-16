@@ -302,3 +302,73 @@ def test_looping_reply_is_caught(svc):
     svc.llm = FakeLLM()
     r = run(Agent(svc).reply("Why do we keep running out of chicken on Fridays?", 9))
     assert "garbled" in r["note"] and "busy nights and you keep" not in r["reply"]
+
+
+# -- running as several server copies (Vercel) -------------------------------------------
+
+def test_login_works_on_any_server_copy(tmp_path):
+    from dataclasses import replace
+
+    from conftest import make_settings
+    from kitchenrecall.service import KitchenService
+
+    pw = {a["username"]: a["password"] for a in catalog.DEMO_ACCOUNTS}
+    copies = []
+    for name in ("a", "b"):
+        s = KitchenService(replace(make_settings(tmp_path / name), session_secret="same-secret"))
+        run(s.startup())
+        copies.append(s)
+    a, b = copies
+    assert a.auth.check_password("manju", pw["manju"])
+    token = a.auth.start_session("manju")
+    assert b.auth.session_user(token)["role"] == "chef"           # a different copy, its own database
+    other = KitchenService(replace(make_settings(tmp_path / "c"), session_secret="another-secret"))
+    run(other.startup())
+    assert other.auth.session_user(token) is None                  # signed with a different key
+    a.auth.set_password("manju", "a-new-password-1")
+    assert a.auth.session_user(token) is None                      # a new password ends old logins
+    a.auth.set_active("suresh", False)
+    assert a.auth.session_user(a.auth.start_session("suresh")) is None
+
+
+def test_fresh_copy_keeps_hindsight_memory(history, tmp_path):
+    from conftest import make_settings
+    from kitchenrecall.service import KitchenService
+
+    fake = FakeHindsight()
+    run(HindsightMemory("http://x", "k", "bank", LocalMemory(tmp_path / "old.json"), client=fake).retain(history.events))
+    units = len(fake.units)
+    fake.calls.clear()
+
+    mem = HindsightMemory("http://x", "k", "bank", LocalMemory(tmp_path / "new" / "m.json"), client=fake)
+    svc = KitchenService(make_settings(tmp_path / "new"), memory=mem)
+    run(svc.startup())
+    out = run(svc.load_demo_if_empty())
+    assert out and svc.db.last_sales_day()                         # the empty database was filled
+    assert len(fake.units) == units                                # Hindsight was not wiped...
+    assert not [c for c in fake.calls if c[0] == "retain"]         # ...or sent everything again
+    assert len(run(mem.list_events(None))) == len(history.events)
+    assert run(svc.load_demo_if_empty()) is None                   # already filled: nothing to do
+
+    empty = FakeHindsight()
+    svc2 = KitchenService(make_settings(tmp_path / "empty"),
+                          memory=HindsightMemory("http://x", "k", "bank", LocalMemory(tmp_path / "e.json"), client=empty))
+    run(svc2.startup())
+    run(svc2.load_demo_if_empty())
+    assert [c for c in empty.calls if c[0] == "retain"]            # an empty bank gets the demo memories
+
+
+def test_vercel_settings(monkeypatch):
+    import tempfile
+    from pathlib import Path
+
+    from kitchenrecall.config import load_settings
+
+    for key in ("KITCHENRECALL_DATA_DIR", "KITCHENRECALL_SECURE_COOKIES", "KITCHENRECALL_SECRET"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    s = load_settings()
+    assert s.data_dir == Path(tempfile.gettempdir()) / "kitchenrecall" and s.secure_cookies
+    monkeypatch.delenv("VERCEL")
+    s = load_settings()
+    assert s.data_dir.name == "data" and not s.secure_cookies

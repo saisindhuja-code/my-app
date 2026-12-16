@@ -88,6 +88,25 @@ Open http://127.0.0.1:8000 and log in (see *Demo logins* above).
 - **Windows "path too long" error during `pip install`?** Create the venv in a short path such as `C:\venvs\kr`.
 - Tests: `pytest -q`. They use a fake Hindsight client and never call real services.
 
+## Deploy on Vercel
+
+`vercel.json` deploys the app as one FastAPI service (`kitchenrecall.app:app`) that answers every path.
+In the Vercel project's **Settings → Environment Variables**, add:
+
+| Variable | Why |
+|---|---|
+| `GROQ_API_KEY`, `HINDSIGHT_API_KEY` | The AI and the memory. Never put them in a file in the repo. |
+| `KITCHENRECALL_SECRET` | Any long random text. Signs login cookies so every server copy accepts them. Without it, a key derived from the two API keys is used. |
+| `KITCHENRECALL_DEMO_LOGINS=0` | Optional: hides the one-click demo logins (and their passwords) on a public link. |
+
+How it behaves on Vercel:
+- Each server copy starts with an empty disk (`/tmp`), so it reloads the demo restaurant in a few seconds.
+  Memories already in Hindsight are kept: a new copy never wipes what the kitchen taught it.
+- Logins work on every copy. Orders, bookings, deliveries received and Team-page changes are kept only
+  by the copy that made them, until it shuts down; what the kitchen *learns* from them goes to Hindsight
+  and stays. Fine for a demo; a shared database would be needed for real use.
+- The owner's **Reset demo** button still wipes and refills the Hindsight bank.
+
 ## Demo script (3 minutes)
 
 1. **Day 1.** Drag the slider to *Day 1*. Memory is empty, so it can only repeat the usual order: 8 kg chicken from Royal (the cheapest), with no reasons.

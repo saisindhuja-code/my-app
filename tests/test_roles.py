@@ -53,12 +53,17 @@ def test_passwords_are_hashed_and_cookies_signed(client):
     login(client, "ravi")
     cookie = client.cookies.get("kr_session")
     assert cookie and PW["ravi"] not in cookie
-    # A changed cookie (here: someone trying to become the owner from a chef login) is refused.
+
+    def me_with(value):
+        client.cookies.clear()
+        client.cookies.set("kr_session", value)
+        return client.get("/api/me").status_code
+
     payload, sig = cookie.split(".")
-    assert client.get("/api/me", cookies={"kr_session": payload + "." + sig[::-1]}).status_code == 401
-    # Logging out ends that cookie even if someone kept a copy of it.
+    assert me_with(payload + "." + sig[::-1]) == 401           # a changed cookie is refused
+    assert me_with(cookie) == 200
     client.post("/api/logout")
-    assert client.get("/api/me", cookies={"kr_session": cookie}).status_code == 401
+    assert me_with(cookie) == 401                              # logging out ends a kept copy too
 
 
 # -- who sees what ------------------------------------------------------------------------

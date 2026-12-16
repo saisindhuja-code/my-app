@@ -88,7 +88,7 @@ class Auth:
 
     # -- users -----------------------------------------------------------------
 
-    def create_user(self, username: str, name: str, role: str, password: str) -> None:
+    def create_user(self, username: str, name: str, role: str, password: str, salt: bytes | None = None) -> None:
         username = username.strip().lower()
         if role not in ROLES:
             raise ValueError("Unknown role")
@@ -98,7 +98,7 @@ class Auth:
             raise ValueError("Password must be at least 8 characters")
         if self.user(username):
             raise ValueError("That username is taken")
-        salt = secrets.token_bytes(16)
+        salt = salt or secrets.token_bytes(16)
         self.db.conn.execute(
             "INSERT INTO users (username, name, role, salt, pw_hash, active, created) VALUES (?, ?, ?, ?, ?, 1, ?)",
             (username, name.strip() or username, role, salt, _hash(password, salt), datetime.now().isoformat()))
@@ -204,7 +204,11 @@ class Auth:
         if self.count():
             return
         for a in accounts:
-            self.create_user(a["username"], a["name"], a["role"], a["password"])
+            # A salt derived from the signing key: every server copy makes the same hash for a demo
+            # account, so a login made on one copy is accepted by the others. (These passwords are
+            # public demo ones; accounts made on the Team page get a random salt.)
+            salt = hmac.new(self._secret, f"demo-salt|{a['username']}".encode("utf-8"), hashlib.sha256).digest()[:16]
+            self.create_user(a["username"], a["name"], a["role"], a["password"], salt=salt)
 
 
 def describe(user: dict) -> dict:

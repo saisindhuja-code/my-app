@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in · KitchenRecall</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="login-page">
+    <div class="login-card">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">KR</div>
+        <div>
+          <div class="brand-name">KitchenRecall</div>
+          <div class="brand-sub" id="restaurant">The kitchen's memory</div>
+        </div>
+      </div>
+
+      <section class="card">
+        <h1>Log in</h1>
+        <p class="muted">Each person sees what their job needs.</p>
+        <form id="login" autocomplete="on" style="margin-top:14px">
+          <label>Username
+            <input id="username" name="username" autocomplete="username" required autofocus>
+          </label>
+          <label>Password
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+          </label>
+          <button class="btn accent" type="submit" id="submit">Log in</button>
+          <div class="msg-line err" id="error" role="alert"></div>
+        </form>
+      </section>
+
+      <section class="card" id="demo" hidden>
+        <h2>Demo accounts</h2>
+        <p class="muted">Made-up logins for trying the app. Click one to fill it in.</p>
+        <div class="demo-list" id="demo-list" style="margin-top:10px"></div>
+        <ul class="role-explain" style="margin-top:12px">
+          <li><b>Owner</b>: everything: money, ordering, suppliers, memory, the team.</li>
+          <li><b>Kitchen</b>: prep, orders, stock and rush hours. No money.</li>
+          <li><b>Purchase &amp; stores</b>: deliveries, the buy list and low stock only.</li>
+        </ul>
+      </section>
+    </div>
+  </main>
+  <script src="/static/login.js"></script>
+</body>
+</html>

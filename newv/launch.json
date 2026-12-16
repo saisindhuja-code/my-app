@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "kitchenrecall",
+      "runtimeExecutable": "C:/Users/Admin/AppData/Local/Temp/claude/s/842516283059/scratchpad/venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "uvicorn", "kitchenrecall.app:app", "--port", "8000"],
+      "port": 8000
+    }
+  ]
+}

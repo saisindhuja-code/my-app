@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KitchenRecall</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="side">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">KR</div>
+        <div>
+          <div class="brand-name">KitchenRecall</div>
+          <div class="brand-sub" id="restaurant">…</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav" aria-label="Main"></nav>
+      <div class="side-foot">
+        <div class="who">
+          <div class="avatar" id="avatar">?</div>
+          <div>
+            <div class="who-name" id="who-name">…</div>
+            <div class="who-role" id="who-role"></div>
+          </div>
+        </div>
+        <button class="link-btn" id="change-pw" type="button">Change my password</button>
+        <button class="link-btn" id="logout" type="button">Log out</button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">…</h1>
+          <div class="muted" id="page-sub"></div>
+        </div>
+        <div class="status">
+          <span class="pill" id="today-pill">Today</span>
+          <span class="pill" id="memory-pill" hidden>Memory</span>
+          <span class="pill" id="llm-pill" hidden>AI</span>
+        </div>
+      </header>
+      <main class="view" id="view" aria-live="polite"></main>
+    </div>
+  </div>
+
+  <dialog id="pw-dialog">
+    <form method="dialog" id="pw-form" class="form" style="grid-template-columns:1fr">
+      <h2>Change my password</h2>
+      <label>New password (8+ characters)<input type="password" id="pw-new" minlength="8" autocomplete="new-password" required></label>
+      <label>Type it again<input type="password" id="pw-again" minlength="8" autocomplete="new-password" required></label>
+      <div class="toolbar"><button class="btn accent" value="ok">Save</button><button class="btn ghost" value="cancel" formnovalidate>Cancel</button></div>
+      <div class="msg-line err" id="pw-msg"></div>
+    </form>
+  </dialog>
+
+  <dialog id="recv-dialog">
+    <form method="dialog" id="recv-form" class="form">
+      <h2 class="wide" id="recv-title">Receive delivery</h2>
+      <p class="muted wide" id="recv-checks"></p>
+      <label>On the bill<input type="number" id="recv-billed" step="0.1" min="0" required></label>
+      <label>Weighed here<input type="number" id="recv-received" step="0.1" min="0" required></label>
+      <label>Arrived at<input type="time" id="recv-arrived" required></label>
+      <label>Quality
+        <select id="recv-quality">
+          <option value="good">Good</option>
+          <option value="ok">OK</option>
+          <option value="bad">Bad: smell, sour, watery…</option>
+        </select>
+      </label>
+      <label class="wide">Note (optional)<input type="text" id="recv-note" maxlength="300" placeholder="e.g. 1 kg sent back"></label>
+      <div class="toolbar wide"><button class="btn accent" value="ok">Save</button><button class="btn ghost" value="cancel" formnovalidate>Cancel</button></div>
+      <div class="msg-line err wide" id="recv-msg"></div>
+    </form>
+  </dialog>
+
+  <div class="chat-widget" id="chat-widget">
+    <section class="chat-panel" id="chat-panel" aria-label="Chat with KitchenRecall" hidden>
+      <div class="chat-panel-head">
+        <h2>Ask or tell KitchenRecall</h2>
+        <button class="btn ghost small" id="chat-close" type="button" aria-label="Close chat">✕</button>
+      </div>
+      <div class="chat" id="chat" aria-live="polite"></div>
+      <div class="quick" id="quick"></div>
+      <form class="composer" id="composer">
+        <button class="btn icon" id="mic-lang" type="button" title="Switch voice language">EN</button>
+        <button class="btn icon" id="mic" type="button" title="Speak (click to start, click again to stop)" aria-label="Speak">🎤</button>
+        <input id="msg" autocomplete="off" maxlength="1000" placeholder="Type or speak…">
+        <button class="btn" type="submit">Send</button>
+      </form>
+    </section>
+    <button class="chat-bubble" id="chat-bubble" type="button" aria-label="Open chat" aria-expanded="false">
+      💬<span class="chat-badge" id="chat-badge" hidden></span>
+    </button>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
